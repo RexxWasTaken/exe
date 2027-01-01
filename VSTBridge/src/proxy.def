@@ -1,0 +1,4 @@
+LIBRARY VstBridgeProxy_ARM64
+EXPORTS
+    VSTPluginMain
+    main=VSTPluginMain
