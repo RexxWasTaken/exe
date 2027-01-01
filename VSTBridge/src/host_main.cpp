@@ -13,6 +13,14 @@
 #include "vst2_min.h"
 #include "bridge_protocol.h"
 
+#if __has_include("build_id.h")
+#include "build_id.h"
+#endif
+#ifndef VSTBRIDGE_BUILD_ID
+#define VSTBRIDGE_BUILD_ID "local"
+#endif
+static const char kBuildId[] = "VSTBRIDGE_BUILD_ID=" VSTBRIDGE_BUILD_ID;
+
 static void log_line(const char* fmt, ...) {
     char path[MAX_PATH];
     GetTempPathA(MAX_PATH, path);
@@ -97,7 +105,7 @@ static intptr_t VSTCALLBACK hostCallback(AEffect* effect, int32_t opcode, int32_
         break;
     }
     if (g_hostState && g_hostState->initializing) {
-        log_line("VST host callback opcode=%d index=%d value=%lld ptr=%p opt=%g result=%lld",
+        log_line("VST initialization callback opcode=%d index=%d value=%lld ptr=%p opt=%g return=%lld",
                  opcode, index, (long long)value, ptr, (double)opt, (long long)result);
     }
     return result;
@@ -230,6 +238,7 @@ static void handle_command(HostState* hs, uint32_t cmd) {
         if (shm->sampleRate > 0) hs->sampleRate = shm->sampleRate;
         if (shm->blockSize > 0) hs->blockSize = shm->blockSize;
         if (shm->targetVstPath[0]) _snprintf_s(hs->targetVst, sizeof(hs->targetVst), _TRUNCATE, "%s", shm->targetVstPath);
+        shm->resultInt = 0;
         bool ok = load_vst(hs);
         shm->resultInt = ok ? 1 : 0;
         break;
@@ -420,7 +429,8 @@ int main(int argc, char** argv) {
     hs.blockSize = 512;
     parse_args(&hs, argc, argv);
 
-    log_line("Host starting. instance=%s target=%s", hs.instanceName, hs.targetVst);
+    log_line("Host starting. build_id=%s instance=%s target=%s",
+             kBuildId, hs.instanceName, hs.targetVst);
 
     if (!open_ipc(&hs)) {
         log_line("Failed to open IPC: err=%lu", GetLastError());
@@ -434,13 +444,16 @@ int main(int argc, char** argv) {
         _snprintf_s(hs.targetVst, sizeof(hs.targetVst), _TRUNCATE, "%s", hs.shm->targetVstPath);
     }
 
-    // Preload VST if we know the target
-    if (hs.targetVst[0]) {
-        if (!load_vst(&hs)) {
-            ResetEvent(hs.hHostReady);
-            log_line("Host startup aborted: VST initialization failed; host not ready.");
-            return 1;
-        }
+    if (!hs.targetVst[0]) {
+        log_line("Host startup aborted: no target VST path; host not ready.");
+        ResetEvent(hs.hHostReady);
+        return 1;
+    }
+
+    if (!load_vst(&hs)) {
+        ResetEvent(hs.hHostReady);
+        log_line("Host startup aborted: VST initialization failed; host not ready.");
+        return 1;
     }
 
     // Signal ready
@@ -451,6 +464,7 @@ int main(int argc, char** argv) {
     // Main loop
     DWORD lastHeartbeat = GetTickCount();
     bool running = true;
+    int exitCode = 0;
     while (running) {
         DWORD w = WaitForSingleObject(hs.hReq, 1000);
         if (w == WAIT_OBJECT_0) {
@@ -469,6 +483,15 @@ int main(int argc, char** argv) {
             } __except(EXCEPTION_EXECUTE_HANDLER) {
                 log_line("Exception while handling command %u", (unsigned)cmd);
                 if (hs.shm) hs.shm->status = ST_ERROR;
+            }
+            if (cmd == CMD_INIT && (!hs.shm || hs.shm->resultInt != 1)) {
+                log_line("Plugin initialization failed; resetting HostReady and exiting.");
+                ResetEvent(hs.hHostReady);
+                if (hs.shm) hs.shm->status = ST_ERROR;
+                SetEvent(hs.hResp);
+                exitCode = 1;
+                running = false;
+                break;
             }
             SetEvent(hs.hResp);
         } else if (w == WAIT_TIMEOUT) {
@@ -499,5 +522,5 @@ int main(int argc, char** argv) {
     if (hs.hResp) CloseHandle(hs.hResp);
     if (hs.hHostReady) CloseHandle(hs.hHostReady);
     if (hs.hMap) CloseHandle(hs.hMap);
-    return 0;
+    return exitCode;
 }
