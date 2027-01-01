@@ -9,6 +9,9 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
 
     steps:
       - name: Checkout
@@ -178,35 +181,72 @@ jobs:
           $objectHash = (Get-FileHash -LiteralPath (Join-Path $bin "host_main.obj") -Algorithm SHA256).Hash
           Write-Host "Verified host build ID: $buildId"
           Write-Host "Linked host object: $objectHash"
-          Write-Host "Built host SHA256: $hostHash"
+          Write-Host "Final linked EXE SHA256: $hostHash"
+          $proxyHash = (Get-FileHash -LiteralPath (Join-Path $bin "VstBridgeProxy_ARM64.dll") -Algorithm SHA256).Hash
+          Write-Host "Final linked ARM64 DLL SHA256: $proxyHash"
           "host_sha256=$hostHash" >> $env:GITHUB_OUTPUT
+          "proxy_sha256=$proxyHash" >> $env:GITHUB_OUTPUT
+          "build_id=$buildId" >> $env:GITHUB_OUTPUT
 
       - name: Upload compiled files
+        id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: VSTBridge-Windows-Binaries
+          name: VSTBridge-Windows-Binaries-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             extracted/VSTBridge/bin/VstBridgeHost_x64.exe
             extracted/VSTBridge/bin/VstBridgeProxy_ARM64.dll
           if-no-files-found: error
 
-      - name: Verify uploaded artifact executable
-        uses: actions/download-artifact@v4
-        with:
-          name: VSTBridge-Windows-Binaries
-          path: artifact-check
-
-      - name: Compare artifact executable with build output
+      - name: Download and verify uploaded artifact ZIP
         shell: pwsh
         env:
           EXPECTED_HOST_SHA256: ${{ steps.build.outputs.host_sha256 }}
+          EXPECTED_PROXY_SHA256: ${{ steps.build.outputs.proxy_sha256 }}
+          EXPECTED_BUILD_ID: ${{ steps.build.outputs.build_id }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $hostFiles = @(Get-ChildItem "$env:GITHUB_WORKSPACE\artifact-check" -Recurse -Filter "VstBridgeHost_x64.exe")
-          if ($hostFiles.Count -ne 1) {
-            throw "Expected one host executable in the uploaded artifact; found $($hostFiles.Count)"
+          $artifactZip = Join-Path $env:RUNNER_TEMP "VSTBridge-Windows-Binaries-uploaded.zip"
+          $headers = @{
+            Authorization = "Bearer $env:GITHUB_TOKEN"
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
           }
-          $artifactHash = (Get-FileHash -LiteralPath $hostFiles[0].FullName -Algorithm SHA256).Hash
-          if ($artifactHash -ne $env:EXPECTED_HOST_SHA256) {
-            throw "Artifact host SHA256 $artifactHash does not match built host $env:EXPECTED_HOST_SHA256"
+          $artifactUrl = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID/zip"
+          Invoke-WebRequest -Uri $artifactUrl -Headers $headers -OutFile $artifactZip
+
+          $zipHash = (Get-FileHash -LiteralPath $artifactZip -Algorithm SHA256).Hash
+          Write-Host "Uploaded artifact ZIP SHA256: $zipHash"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($artifactZip)
+          try {
+            $expectedNames = @("VstBridgeHost_x64.exe", "VstBridgeProxy_ARM64.dll")
+            $actualNames = @($archive.Entries | ForEach-Object FullName | Sort-Object)
+            if ($archive.Entries.Count -ne 2 -or (Compare-Object $expectedNames $actualNames)) {
+              throw "Uploaded artifact ZIP must contain exactly the final host EXE and ARM64 DLL; found: $($actualNames -join ', ')"
+            }
           }
-          Write-Host "Uploaded artifact contains the exact built host: $artifactHash"
+          finally {
+            $archive.Dispose()
+          }
+
+          $artifactDirectory = Join-Path $env:RUNNER_TEMP "VSTBridge-artifact-check"
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($artifactZip, $artifactDirectory)
+          $hostExe = Join-Path $artifactDirectory "VstBridgeHost_x64.exe"
+          $proxyDll = Join-Path $artifactDirectory "VstBridgeProxy_ARM64.dll"
+          $hostHash = (Get-FileHash -LiteralPath $hostExe -Algorithm SHA256).Hash
+          $proxyHash = (Get-FileHash -LiteralPath $proxyDll -Algorithm SHA256).Hash
+          if ($hostHash -ne $env:EXPECTED_HOST_SHA256) {
+            throw "Downloaded artifact EXE SHA256 $hostHash does not match final linked EXE $env:EXPECTED_HOST_SHA256"
+          }
+          if ($proxyHash -ne $env:EXPECTED_PROXY_SHA256) {
+            throw "Downloaded artifact DLL SHA256 $proxyHash does not match final linked DLL $env:EXPECTED_PROXY_SHA256"
+          }
+          $hostText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($hostExe))
+          if (!$hostText.Contains($env:EXPECTED_BUILD_ID)) {
+            throw "Downloaded artifact EXE does not contain build ID $env:EXPECTED_BUILD_ID"
+          }
+          Write-Host "Verified downloaded artifact EXE SHA256: $hostHash"
+          Write-Host "Verified downloaded artifact ARM64 DLL SHA256: $proxyHash"
+          Write-Host "Verified downloaded artifact build ID: $env:EXPECTED_BUILD_ID"
