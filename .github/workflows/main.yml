@@ -1,5 +1,5 @@
 
-name: Build VSTBridge
+name: Build VSTBridge EXE and DLL
 
 on:
   workflow_dispatch:
@@ -11,24 +11,45 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract VSTBridge ZIP
+      - name: Extract source ZIP
         shell: pwsh
         run: |
-          $zip = Get-ChildItem -Recurse -Filter "VSTBridge_PocketNT.zip" | Select-Object -First 1
-          if (-not $zip) { throw "VSTBridge ZIP not found" }
-          Expand-Archive $zip.FullName "$env:GITHUB_WORKSPACE\VSTBridge" -Force
-          Get-ChildItem "$env:GITHUB_WORKSPACE\VSTBridge" -Recurse
+          $zip = Get-ChildItem $env:GITHUB_WORKSPACE -Recurse -Filter "VSTBridge_PocketNT.zip" | Select-Object -First 1
+          if (-not $zip) {
+            throw "VSTBridge_PocketNT.zip not found in repository"
+          }
+          $dest = "$env:GITHUB_WORKSPACE\extracted"
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest -Force
 
-      - name: Check build files
+      - name: Build EXE and ARM64 DLL
         shell: pwsh
         run: |
-          Get-ChildItem "$env:GITHUB_WORKSPACE\VSTBridge" -Recurse -Include CMakeLists.txt,Build.cmd
+          $build = Get-ChildItem "$env:GITHUB_WORKSPACE\extracted" -Recurse -Filter "Build.cmd" | Select-Object -First 1
+          if (-not $build) {
+            throw "Build.cmd not found in ZIP"
+          }
 
-      - name: Upload source for inspection
+          Write-Host "Building from $($build.DirectoryName)"
+          cmd.exe /d /c "`"$($build.FullName)`""
+          if ($LASTEXITCODE -ne 0) {
+            throw "Build failed"
+          }
+
+          $bin = Join-Path $build.DirectoryName "bin"
+          if (!(Test-Path "$bin\VstBridgeHost_x64.exe")) {
+            throw "Host EXE missing"
+          }
+          if (!(Test-Path "$bin\VstBridgeProxy_ARM64.dll")) {
+            throw "ARM64 proxy DLL missing"
+          }
+
+      - name: Upload compiled files
         uses: actions/upload-artifact@v4
         with:
-          name: VSTBridge-source
-          path: VSTBridge/
+          name: VSTBridge-Windows-Binaries
+          path: |
+            extracted/**/bin/VstBridgeHost_x64.exe
+            extracted/**/bin/VstBridgeProxy_ARM64.dll
