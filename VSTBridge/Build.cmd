@@ -56,8 +56,29 @@ if not exist "%WindowsSdkDir%Lib\%SDK_VERSION%\ucrt\x64\ucrt.lib" (
     echo [ERROR] x64 Windows SDK UCRT libraries are missing.
     exit /b 1
 )
+set "HOST_OBJ=%OUT%\host_main.obj"
+if exist "%HOST_OBJ%" del /f /q "%HOST_OBJ%"
+if exist "%HOST_OBJ%" (
+    echo [ERROR] Could not remove stale host_main.obj.
+    exit /b 1
+)
 pushd "%OUT%"
-cl.exe /nologo /std:c++17 /O2 /MT /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX /I"%SRC%" "%SRC%\host_main.cpp" /link /MACHINE:X64 /LIBPATH:"%VCToolsInstallDir%lib\x64" /LIBPATH:"%WindowsSdkDir%Lib\%SDK_VERSION%\ucrt\x64" /LIBPATH:"%WindowsSdkDir%Lib\%SDK_VERSION%\um\x64" /OUT:"%OUT%\VstBridgeHost_x64.exe" kernel32.lib user32.lib
+echo [x64 compile] "%SRC%\host_main.cpp" to "%HOST_OBJ%"
+cl.exe /nologo /std:c++17 /O2 /MT /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX /I"%SRC%" /c "%SRC%\host_main.cpp" /Fo"%HOST_OBJ%"
+set "HOST_ERR=%errorlevel%"
+if not "%HOST_ERR%"=="0" (
+    popd
+    echo [ERROR] Host compilation failed.
+    exit /b 1
+)
+dumpbin.exe /nologo /headers "%HOST_OBJ%" | findstr /C:"8664 machine (x64)" >nul
+if errorlevel 1 (
+    popd
+    echo [ERROR] host_main.obj is not an x64 object.
+    exit /b 1
+)
+echo [x64 link] "%HOST_OBJ%" to "%OUT%\VstBridgeHost_x64.exe"
+link.exe /nologo /MACHINE:X64 /LIBPATH:"%VCToolsInstallDir%lib\x64" /LIBPATH:"%WindowsSdkDir%Lib\%SDK_VERSION%\ucrt\x64" /LIBPATH:"%WindowsSdkDir%Lib\%SDK_VERSION%\um\x64" /OUT:"%OUT%\VstBridgeHost_x64.exe" "%HOST_OBJ%" kernel32.lib user32.lib
 set "HOST_ERR=%errorlevel%"
 popd
 if not "%HOST_ERR%"=="0" ( echo [ERROR] Host build failed & exit /b 1 )
