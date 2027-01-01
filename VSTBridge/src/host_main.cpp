@@ -44,6 +44,7 @@ struct HostState {
 
     int32_t sampleRate;
     int32_t blockSize;
+    bool initializing;
 };
 
 static HostState* g_hostState = NULL;
@@ -52,51 +53,74 @@ static intptr_t VSTCALLBACK hostCallback(AEffect* effect, int32_t opcode, int32_
                                          intptr_t value, void* ptr, float opt) {
     // The bridge hosts one plugin instance per process.
     (void)effect;
-    (void)index;
-    (void)value;
-    (void)opt;
 
+    intptr_t result = 0;
     switch (opcode) {
     case 0: // audioMasterAutomate
-        return 0;
+        break;
     case 1: // audioMasterVersion
-        return 2400;
+        result = 2400;
+        break;
     case 2: // audioMasterCurrentId
-        return 0;
+        break;
     case 3: // audioMasterIdle
-        return 0;
+        break;
     case 7: // audioMasterGetTime
-        return 0; // no VstTimeInfo; some plugins can cope
+        break; // no VstTimeInfo; some plugins can cope
     case 8: // audioMasterProcessEvents
-        return 0;
+        break;
     case 16: // audioMasterGetSampleRate
-        return g_hostState ? g_hostState->sampleRate : 0;
+        result = g_hostState ? g_hostState->sampleRate : 0;
+        break;
     case 17: // audioMasterGetBlockSize
-        return g_hostState ? g_hostState->blockSize : 0;
+        result = g_hostState ? g_hostState->blockSize : 0;
+        break;
     case 32: // audioMasterGetVendorString
-        if (ptr) { vst_strncpy((char*)ptr, "PocketNT VSTBridge", 64); return 1; }
-        return 0;
+        if (ptr) { vst_strncpy((char*)ptr, "PocketNT VSTBridge", 64); result = 1; }
+        break;
     case 33: // audioMasterGetProductString
-        if (ptr) { vst_strncpy((char*)ptr, "VSTBridgeHost", 64); return 1; }
-        return 0;
+        if (ptr) { vst_strncpy((char*)ptr, "VSTBridgeHost", 64); result = 1; }
+        break;
     case 34: // audioMasterGetVendorVersion
-        return 1000;
+        result = 1000;
+        break;
     case 35: // audioMasterVendorSpecific
-        return 0;
+        break;
     case 37: // audioMasterCanDo
-        if (ptr) {
-            const char* s = (const char*)ptr;
-            // We don't promise much.
-            if (strcmp(s, "sizeWindow") == 0) return 0;
-            return 0;
-        }
-        return 0;
+        break;
     case 38: // audioMasterGetLanguage
-        return 1; // english
+        result = 1; // english
+        break;
     default:
         log_line("Unsupported VST audioMaster opcode=%d index=%d value=%lld",
                  opcode, index, (long long)value);
-        return 0;
+        break;
+    }
+    if (g_hostState && g_hostState->initializing) {
+        log_line("VST host callback opcode=%d index=%d value=%lld ptr=%p opt=%g result=%lld",
+                 opcode, index, (long long)value, ptr, (double)opt, (long long)result);
+    }
+    return result;
+}
+
+typedef AEffect* (VSTCALLBACK *VstEntry)(audioMasterCallback);
+
+static int log_entry_exception(EXCEPTION_POINTERS* exception) {
+    DWORD code = exception && exception->ExceptionRecord
+        ? exception->ExceptionRecord->ExceptionCode : 0;
+    void* address = exception && exception->ExceptionRecord
+        ? exception->ExceptionRecord->ExceptionAddress : NULL;
+    log_line("VST entry point raised structured exception code=0x%08lx address=%p",
+             (unsigned long)code, address);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static bool invoke_vst_entry(VstEntry entry, audioMasterCallback callback, AEffect** effect) {
+    __try {
+        *effect = entry(callback);
+        return true;
+    } __except(log_entry_exception(GetExceptionInformation())) {
+        return false;
     }
 }
 
@@ -106,26 +130,48 @@ static bool load_vst(HostState* hs) {
     if (!path || !path[0]) { log_line("No target VST path"); return false; }
 
     log_line("Loading VST: %s", path);
+    hs->initializing = true;
     hs->vstModule = LoadLibraryA(path);
     if (!hs->vstModule) {
         log_line("LoadLibrary failed err=%lu for %s", GetLastError(), path);
+        hs->initializing = false;
         return false;
     }
 
-    typedef AEffect* (*VstEntry)(audioMasterCallback);
+    const char* entryName = "VSTPluginMain";
     VstEntry entry = (VstEntry)GetProcAddress(hs->vstModule, "VSTPluginMain");
-    if (!entry) entry = (VstEntry)GetProcAddress(hs->vstModule, "main");
-    if (!entry) entry = (VstEntry)GetProcAddress(hs->vstModule, "VstPluginMain");
+    if (!entry) {
+        entryName = "main";
+        entry = (VstEntry)GetProcAddress(hs->vstModule, entryName);
+    }
+    if (!entry) {
+        entryName = "VstPluginMain";
+        entry = (VstEntry)GetProcAddress(hs->vstModule, entryName);
+    }
     if (!entry) {
         log_line("No VST entry point found");
+        hs->initializing = false;
         FreeLibrary(hs->vstModule); hs->vstModule = NULL;
         return false;
     }
 
-    AEffect* eff = entry(hostCallback);
-    if (!eff) { log_line("VST entry returned NULL"); FreeLibrary(hs->vstModule); hs->vstModule=NULL; return false; }
+    log_line("Selected VST entry point export=%s address=%p", entryName, (void*)entry);
+    AEffect* eff = NULL;
+    if (!invoke_vst_entry(entry, hostCallback, &eff)) {
+        hs->initializing = false;
+        FreeLibrary(hs->vstModule); hs->vstModule = NULL;
+        return false;
+    }
+    if (!eff) {
+        log_line("VST entry returned NULL");
+        hs->initializing = false;
+        FreeLibrary(hs->vstModule); hs->vstModule = NULL;
+        return false;
+    }
     if (eff->magic != kEffectMagic) {
-        log_line("Bad VST magic 0x%08x", (unsigned)eff->magic);
+        log_line("Bad VST magic 0x%08x (expected 0x%08x)",
+                 (unsigned)eff->magic, (unsigned)kEffectMagic);
+        hs->initializing = false;
         FreeLibrary(hs->vstModule); hs->vstModule=NULL; return false;
     }
 
@@ -158,6 +204,7 @@ static bool load_vst(HostState* hs) {
         eff->dispatcher(eff, effGetVendorString, 0, 0, buf, 0.0f);
         _snprintf_s(hs->shm->vendorName, sizeof(hs->shm->vendorName), _TRUNCATE, "%s", buf);
     }
+    hs->initializing = false;
     return true;
 }
 
@@ -389,7 +436,11 @@ int main(int argc, char** argv) {
 
     // Preload VST if we know the target
     if (hs.targetVst[0]) {
-        load_vst(&hs);
+        if (!load_vst(&hs)) {
+            ResetEvent(hs.hHostReady);
+            log_line("Host startup aborted: VST initialization failed; host not ready.");
+            return 1;
+        }
     }
 
     // Signal ready

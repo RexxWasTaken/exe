@@ -24,6 +24,30 @@ jobs:
           $dest = "$env:GITHUB_WORKSPACE\extracted"
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest -Force
 
+          $sourceRoot = Join-Path $env:GITHUB_WORKSPACE "VSTBridge"
+          $archiveRoot = Join-Path $dest "VSTBridge"
+          $files = @(
+            "Build.cmd",
+            "src/host_main.cpp",
+            "src/vst2_min.h",
+            "src/proxy_vst2.cpp",
+            "src/bridge_protocol.h",
+            "proxy.def",
+            "Test-Arch.ps1"
+          )
+          foreach ($relativePath in $files) {
+            $sourceFile = Join-Path $sourceRoot $relativePath
+            $archiveFile = Join-Path $archiveRoot $relativePath
+            if (!(Test-Path $archiveFile)) {
+              throw "Required build source missing from ZIP: $relativePath"
+            }
+            $sourceHash = (Get-FileHash -Algorithm SHA256 $sourceFile).Hash
+            $archiveHash = (Get-FileHash -Algorithm SHA256 $archiveFile).Hash
+            if ($sourceHash -ne $archiveHash) {
+              throw "Source ZIP is out of date: $relativePath"
+            }
+          }
+
       - name: Build EXE and ARM64 DLL
         shell: pwsh
         run: |

@@ -7,9 +7,10 @@
 #endif
 #pragma once
 // Minimal VST2 ABI definitions (public ABI). No Steinberg SDK required.
+#include <stddef.h>
 #include <stdint.h>
 
-#define VST_MAGIC 'VstP'
+#define VST_MAGIC 0x56737450
 #define kEffectMagic VST_MAGIC
 
 enum AEffectOpcodes {
@@ -97,6 +98,14 @@ struct AEffect {
     char future[56];
 };
 #pragma pack(pop)
+
+static_assert(kEffectMagic == 0x56737450, "VST2 AEffect magic must be 'VstP'");
+static_assert(offsetof(AEffect, dispatcher) == (sizeof(void*) == 8 ? 8 : 4),
+              "Unexpected VST2 AEffect dispatcher offset");
+static_assert(offsetof(AEffect, uniqueID) == (sizeof(void*) == 8 ? 112 : 72),
+              "Unexpected VST2 AEffect uniqueID offset");
+static_assert(sizeof(AEffect) == (sizeof(void*) == 8 ? 192 : 144),
+              "Unexpected VST2 AEffect size");
 
 static inline void vst_strncpy(char* dst, const char* src, int maxlen) {
     if (!dst || maxlen <= 0) return;
