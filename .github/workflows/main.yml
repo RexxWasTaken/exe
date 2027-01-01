@@ -1,1 +1,34 @@
 
+name: Build VSTBridge
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract VSTBridge ZIP
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Recurse -Filter "VSTBridge_PocketNT.zip" | Select-Object -First 1
+          if (-not $zip) { throw "VSTBridge ZIP not found" }
+          Expand-Archive $zip.FullName "$env:GITHUB_WORKSPACE\VSTBridge" -Force
+          Get-ChildItem "$env:GITHUB_WORKSPACE\VSTBridge" -Recurse
+
+      - name: Check build files
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:GITHUB_WORKSPACE\VSTBridge" -Recurse -Include CMakeLists.txt,Build.cmd
+
+      - name: Upload source for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: VSTBridge-source
+          path: VSTBridge/
