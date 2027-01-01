@@ -1,0 +1,7 @@
+VSTBridge/Build.cmd -text
+VSTBridge/src/host_main.cpp -text
+VSTBridge/src/vst2_min.h -text
+VSTBridge/src/proxy_vst2.cpp -text
+VSTBridge/src/bridge_protocol.h -text
+VSTBridge/proxy.def -text
+VSTBridge/Test-Arch.ps1 -text
